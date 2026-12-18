@@ -1,0 +1,676 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use Math::Trig;
+use Math::Complex;
+use Data::Dumper;
+use Getopt::Long;
+use JSON::PP;
+use MIME::Base64 qw(encode_base64 decode_base64);
+
+$Data::Dumper::Terse  = 1;
+$Data::Dumper::Indent = 1;
+
+package IntegrityValidator;
+use strict;
+use warnings;
+
+sub verify_inputs {
+    my ($class, $W_rows, $X_rows, $phrase) = @_;
+    my @errors;
+
+    if (!defined $phrase || $phrase !~ /^[A-Za-z\s]+$/) {
+        push @errors, "CIPHER_CORRUPTED: Cipher phrase missing or contains non-alphabetic characters";
+    }
+
+    for my $pair ([W => $W_rows], [X => $X_rows]) {
+        my ($name, $rows) = @$pair;
+        if (ref($rows) ne 'ARRAY' || @$rows != 4) {
+            push @errors, "DIMENSION_ERROR: Matrix $name must have exactly 4 rows";
+            next;
+        }
+        for my $r (0 .. 3) {
+            if (ref($rows->[$r]) ne 'ARRAY' || scalar(@{$rows->[$r]}) != 13) {
+                my $got = ref($rows->[$r]) eq 'ARRAY' ? scalar(@{$rows->[$r]}) : 0;
+                push @errors, "MALFORMED_ROW: Matrix $name row " . ($r + 1) . " has $got entries (expected 13)";
+                next;
+            }
+            for my $c (0 .. 12) {
+                my $v = $rows->[$r][$c];
+                if (!defined $v || $v !~ /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/) {
+                    push @errors, "CORRUPTED_ENTRY: Matrix $name\[$r,$c\] = '" . ($v // 'UNDEF') . "' is non-numeric";
+                }
+            }
+        }
+    }
+
+    return {
+        valid  => scalar(@errors) == 0 ? 1 : 0,
+        errors => \@errors,
+    };
+}
+
+package CipherCodec;
+use strict;
+use warnings;
+use Math::Complex qw(cplx);
+
+sub a1z26_encode {
+    my ($class, $phrase) = @_;
+    die "Codec Error: Empty phrase\n" unless defined $phrase && length $phrase;
+    my @words = split /\s+/, lc($phrase);
+    my @encoded;
+    for my $w (@words) {
+        $w =~ s/[^a-z]//g;
+        next unless length $w;
+        push @encoded, [ map { ord($_) - 96 } split //, $w ];
+    }
+    return \@encoded;
+}
+
+sub phase_lift {
+    my ($class, $matrix_rows, $omega) = @_;
+    $omega //= 0.0;
+    my @lifted;
+    for my $i (0 .. $#$matrix_rows) {
+        my @row;
+        for my $j (0 .. $#{$matrix_rows->[$i]}) {
+            my $val   = $matrix_rows->[$i][$j] + 0.0;
+            my $theta = $omega * ($i + 1) * ($j + 1);
+            my $rot   = cplx(CORE::cos($theta), CORE::sin($theta));
+            push @row, $val * $rot;
+        }
+        push @lifted, \@row;
+    }
+    return \@lifted;
+}
+
+package ComplexTinyMatrix;
+use strict;
+use warnings;
+use Math::Complex qw(cplx Re Im);
+
+sub new {
+    my ($class, $rows) = @_;
+    die "ComplexMatrix Error: Input must be a non-empty 2D ArrayRef\n"
+        unless ref($rows) eq 'ARRAY' && @$rows > 0 && ref($rows->[0]) eq 'ARRAY';
+    my $cols = scalar @{$rows->[0]};
+    my @data;
+    for my $r (0 .. $#$rows) {
+        die "ComplexMatrix Error: Jagged row at index $r (expected $cols cols)\n"
+            unless ref($rows->[$r]) eq 'ARRAY' && scalar(@{$rows->[$r]}) == $cols;
+        $data[$r] = [ map { ref($_) eq 'Math::Complex' ? $_ : cplx($_ + 0.0, 0.0) } @{$rows->[$r]} ];
+    }
+    return bless {
+        r    => scalar(@$rows),
+        c    => $cols,
+        data => \@data,
+    }, $class;
+}
+
+sub zeros {
+    my ($class, $r, $c) = @_;
+    die "ComplexMatrix Error: Dimensions must be > 0\n" unless $r && $c && $r > 0 && $c > 0;
+    return $class->new([ map { [ map { cplx(0.0, 0.0) } (0 .. $c - 1) ] } (0 .. $r - 1) ]);
+}
+
+sub eye {
+    my ($class, $n) = @_;
+    die "ComplexMatrix Error: Identity dimension must be > 0\n" unless $n && $n > 0;
+    my @m;
+    for my $i (0 .. $n - 1) {
+        $m[$i] = [ map { $_ == $i ? cplx(1.0, 0.0) : cplx(0.0, 0.0) } (0 .. $n - 1) ];
+    }
+    return $class->new(\@m);
+}
+
+sub diag {
+    my ($class, $vec) = @_;
+    die "ComplexMatrix Error: Diagonal vector must be non-empty ArrayRef\n"
+        unless ref($vec) eq 'ARRAY' && @$vec > 0;
+    my $n = scalar @$vec;
+    my @m;
+    for my $i (0 .. $n - 1) {
+        my $val = ref($vec->[$i]) eq 'Math::Complex' ? $vec->[$i] : cplx($vec->[$i] + 0.0, 0.0);
+        $m[$i] = [ map { $_ == $i ? $val : cplx(0.0, 0.0) } (0 .. $n - 1) ];
+    }
+    return $class->new(\@m);
+}
+
+sub hermitian {
+    my ($A) = @_;
+    my @res;
+    for my $i (0 .. $A->{r} - 1) {
+        for my $j (0 .. $A->{c} - 1) {
+            $res[$j][$i] = ~($A->{data}[$i][$j]);
+        }
+    }
+    return ComplexTinyMatrix->new(\@res);
+}
+
+sub mul {
+    my ($A, $B) = @_;
+    die "ComplexMatrix Error: Dimension mismatch ($A->{r}x$A->{c} * $B->{r}x$B->{c})\n"
+        unless $A->{c} == $B->{r};
+    my @res;
+    for my $i (0 .. $A->{r} - 1) {
+        for my $j (0 .. $B->{c} - 1) {
+            my $sum = cplx(0.0, 0.0);
+            for my $k (0 .. $A->{c} - 1) {
+                $sum = $sum + ($A->{data}[$i][$k] * $B->{data}[$k][$j]);
+            }
+            $res[$i][$j] = $sum;
+        }
+    }
+    return ComplexTinyMatrix->new(\@res);
+}
+
+sub add {
+    my ($A, $B) = @_;
+    die "ComplexMatrix Error: Addition dimension mismatch\n"
+        unless $A->{r} == $B->{r} && $A->{c} == $B->{c};
+    my @res;
+    for my $i (0 .. $A->{r} - 1) {
+        for my $j (0 .. $A->{c} - 1) {
+            $res[$i][$j] = $A->{data}[$i][$j] + $B->{data}[$i][$j];
+        }
+    }
+    return ComplexTinyMatrix->new(\@res);
+}
+
+sub sub_mat {
+    my ($A, $B) = @_;
+    die "ComplexMatrix Error: Subtraction dimension mismatch\n"
+        unless $A->{r} == $B->{r} && $A->{c} == $B->{c};
+    my @res;
+    for my $i (0 .. $A->{r} - 1) {
+        for my $j (0 .. $A->{c} - 1) {
+            $res[$i][$j] = $A->{data}[$i][$j] - $B->{data}[$i][$j];
+        }
+    }
+    return ComplexTinyMatrix->new(\@res);
+}
+
+sub scale {
+    my ($A, $scalar) = @_;
+    die "ComplexMatrix Error: Invalid scalar\n" unless defined $scalar;
+    my $c_scalar = ref($scalar) eq 'Math::Complex' ? $scalar : cplx($scalar + 0.0, 0.0);
+    return ComplexTinyMatrix->new([ map { [ map { $_ * $c_scalar } @$_ ] } @{$A->{data}} ]);
+}
+
+sub trace {
+    my ($A) = @_;
+    die "ComplexMatrix Error: Trace requires a square matrix\n" unless $A->{r} == $A->{c};
+    my $tr = cplx(0.0, 0.0);
+    $tr = $tr + $A->{data}[$_][$_] for (0 .. $A->{r} - 1);
+    return $tr;
+}
+
+sub cov_hermitian {
+    my ($X) = @_;
+    my ($n, $d) = ($X->{r}, $X->{c});
+    die "ComplexMatrix Error: Need at least 1 sample\n" unless $n >= 1;
+    my @mean = map { cplx(0.0, 0.0) } (0 .. $d - 1);
+    for my $i (0 .. $n - 1) {
+        $mean[$_] = $mean[$_] + $X->{data}[$i][$_] for (0 .. $d - 1);
+    }
+    $_ = $_ / $n for @mean;
+    my @cov;
+    for my $j (0 .. $d - 1) {
+        for my $k ($j .. $d - 1) {
+            my $sum = cplx(0.0, 0.0);
+            for my $i (0 .. $n - 1) {
+                $sum = $sum + (~($X->{data}[$i][$j] - $mean[$j]) * ($X->{data}[$i][$k] - $mean[$k]));
+            }
+            $cov[$j][$k] = $sum / $n;
+            $cov[$k][$j] = ~($cov[$j][$k]);
+        }
+    }
+    return ComplexTinyMatrix->new(\@cov);
+}
+
+sub eigh_hermitian {
+    my ($Sigma, $max_sweeps, $tol) = @_;
+    $max_sweeps //= 150;
+    $tol        //= 1e-12;
+    die "ComplexMatrix Error: eigh requires square Hermitian matrix\n" unless $Sigma->{r} == $Sigma->{c};
+    my $n = $Sigma->{r};
+    my @A = map { [ @$_ ] } @{$Sigma->{data}};
+    my @V = @{ ComplexTinyMatrix->eye($n)->{data} };
+    my $converged = 0;
+    for my $sweep (1 .. $max_sweeps) {
+        my $off_norm = 0.0;
+        for my $p (0 .. $n - 2) {
+            for my $q ($p + 1 .. $n - 1) {
+                $off_norm += abs($A[$p][$q]) ** 2;
+            }
+        }
+        if (CORE::sqrt($off_norm) < $tol) { $converged = 1; last; }
+        for my $p (0 .. $n - 2) {
+            for my $q ($p + 1 .. $n - 1) {
+                my $mag = abs($A[$p][$q]);
+                next if $mag < 1e-15;
+                my $phase = $A[$p][$q] / $mag;
+                my ($app, $aqq) = (Re($A[$p][$p]), Re($A[$q][$q]));
+                my $theta = 0.5 * CORE::atan2(2.0 * $mag, $aqq - $app);
+                my ($c, $s) = (CORE::cos($theta), CORE::sin($theta));
+                my ($sp, $sp_c) = ($s * $phase, $s * (~$phase));
+                $A[$p][$p] = cplx($c*$c*$app - 2.0*$s*$c*$mag + $s*$s*$aqq, 0.0);
+                $A[$q][$q] = cplx($s*$s*$app + 2.0*$s*$c*$mag + $c*$c*$aqq, 0.0);
+                $A[$p][$q] = $A[$q][$p] = cplx(0.0, 0.0);
+                for my $r (0 .. $n - 1) {
+                    next if $r == $p || $r == $q;
+                    my ($arp, $arq) = ($A[$r][$p], $A[$r][$q]);
+                    $A[$r][$p] = ($c * $arp) - ($sp_c * $arq);
+                    $A[$p][$r] = ~($A[$r][$p]);
+                    $A[$r][$q] = ($sp * $arp) + ($c * $arq);
+                    $A[$q][$r] = ~($A[$r][$q]);
+                }
+                for my $r (0 .. $n - 1) {
+                    my ($vrp, $vrq) = ($V[$r][$p], $V[$r][$q]);
+                    $V[$r][$p] = ($c * $vrp) - ($sp_c * $vrq);
+                    $V[$r][$q] = ($sp * $vrp) + ($c * $vrq);
+                }
+            }
+        }
+    }
+    die "ComplexMatrix Error: Jacobi eigensolver failed to converge\n" unless $converged;
+    my @idx = sort { Re($A[$b][$b]) <=> Re($A[$a][$a]) } (0 .. $n - 1);
+    my @eigvals = map { my $v = Re($A[$_][$_]); $v > 0 ? $v : 0.0 } @idx;
+    my @eigvecs = map { my $r = $_; [ map { $V[$r][$_] } @idx ] } (0 .. $n - 1);
+    return (\@eigvals, ComplexTinyMatrix->new(\@eigvecs));
+}
+
+sub format_dump {
+    my ($A, $dec) = @_;
+    $dec //= 4;
+    my @out;
+    for my $row (@{$A->{data}}) {
+        my @r_fmt;
+        for my $z (@$row) {
+            my ($re, $im) = (Re($z), Im($z));
+            $re = 0.0 if abs($re) < 1e-10;
+            $im = 0.0 if abs($im) < 1e-10;
+            if ($im == 0.0) {
+                push @r_fmt, sprintf("%.${dec}f", $re) + 0.0;
+            } else {
+                my $sign = $im >= 0 ? "+" : "-";
+                push @r_fmt, sprintf("%.${dec}f%s%.${dec}fi", $re, $sign, abs($im));
+            }
+        }
+        push @out, \@r_fmt;
+    }
+    return \@out;
+}
+
+package ISDAOptimizer;
+use strict;
+use warnings;
+use Math::Complex qw(cplx Re);
+
+sub new {
+    my ($class, %args) = @_;
+    die "Optimizer Error: W and X matrices required\n" unless $args{W} && $args{X};
+    my $C = $args{W}->{r};
+    my $b = $args{b} // [ map { cplx(0.0, 0.0) } (0 .. $C - 1) ];
+    return bless {
+        W      => $args{W},
+        X      => $args{X},
+        b      => $b,
+        lambda => $args{lambda} // 1.0,
+        lr     => $args{lr}     // 1e-3,
+        steps  => $args{steps}  // 25,
+    }, $class;
+}
+
+sub compute_margin_matrix {
+    my ($self, $Sigma) = @_;
+    my $W = $self->{W};
+    my ($C, $d) = ($W->{r}, $W->{c});
+    my @M;
+    for my $i (0 .. $C - 1) {
+        my $wi = ComplexTinyMatrix->new([ $W->{data}[$i] ]);
+        for my $j (0 .. $C - 1) {
+            if ($i == $j) { $M[$i][$j] = 0.0; next; }
+            my $wj   = ComplexTinyMatrix->new([ $W->{data}[$j] ]);
+            my $diff = $wj->sub_mat($wi);
+            my $quad = $diff->mul($Sigma)->mul($diff->hermitian());
+            $M[$i][$j] = Re($quad->{data}[0][0]);
+        }
+    }
+    return ComplexTinyMatrix->new(\@M);
+}
+
+sub forward_loss_and_grads {
+    my ($self, $Sigma) = @_;
+    my ($W, $X, $b, $lambda) = ($self->{W}, $self->{X}, $self->{b}, $self->{lambda});
+    my ($C, $d) = ($W->{r}, $W->{c});
+    my $N      = $X->{r};
+    my $M      = $self->compute_margin_matrix($Sigma);
+    my $Logits = $X->mul($W->hermitian());
+    my $grad_W = ComplexTinyMatrix->zeros($C, $d);
+    my @grad_b = map { cplx(0.0, 0.0) } (0 .. $C - 1);
+    my $loss   = 0.0;
+
+    for my $i (0 .. $N - 1) {
+        my $z_yi = Re($Logits->{data}[$i][$i]) + Re($b->[$i]);
+        my (@aug_logits, $max_l) = ((), -1e300);
+        for my $j (0 .. $C - 1) {
+            my $val = Re($Logits->{data}[$i][$j]) + Re($b->[$j]) + 0.5 * $lambda * $M->{data}[$i][$j];
+            $aug_logits[$j] = $val;
+            $max_l = $val if $val > $max_l;
+        }
+        my ($sum_exp, @probs) = (0.0);
+        for my $j (0 .. $C - 1) {
+            $probs[$j] = CORE::exp($aug_logits[$j] - $max_l);
+            $sum_exp += $probs[$j];
+        }
+        $_ /= $sum_exp for @probs;
+        $loss += -($z_yi - ($max_l + CORE::log($sum_exp)));
+
+        my $xi = ComplexTinyMatrix->new([ $X->{data}[$i] ]);
+        my $wi = ComplexTinyMatrix->new([ $W->{data}[$i] ]);
+        for my $j (0 .. $C - 1) {
+            my $coeff = $probs[$j] - ($j == $i ? 1.0 : 0.0);
+            $grad_b[$j] = $grad_b[$j] + cplx($coeff / $N, 0.0);
+            my $wj       = ComplexTinyMatrix->new([ $W->{data}[$j] ]);
+            my $sem_term = $wj->sub_mat($wi)->mul($Sigma)->scale($lambda * $probs[$j]);
+            my $row_g    = $xi->scale($coeff)->add($sem_term)->scale(1.0 / $N);
+            for my $k (0 .. $d - 1) {
+                $grad_W->{data}[$j][$k] = $grad_W->{data}[$j][$k] + $row_g->{data}[0][$k];
+            }
+            if ($j != $i) {
+                my $anti_g = $sem_term->scale(-1.0 / $N);
+                for my $k (0 .. $d - 1) {
+                    $grad_W->{data}[$i][$k] = $grad_W->{data}[$i][$k] + $anti_g->{data}[0][$k];
+                }
+            }
+        }
+    }
+    return ($loss / $N, $grad_W, \@grad_b, $M);
+}
+
+sub train {
+    my ($self, $Sigma) = @_;
+    my @history;
+    for my $step (1 .. $self->{steps}) {
+        my ($loss, $grad_W, $grad_b) = $self->forward_loss_and_grads($Sigma);
+        push @history, { step => $step, loss => sprintf("%.6f", $loss) + 0.0 };
+        $self->{W} = $self->{W}->sub_mat($grad_W->scale($self->{lr}));
+        for my $j (0 .. $#{$self->{b}}) {
+            $self->{b}[$j] = $self->{b}[$j] - ($grad_b->[$j] * cplx($self->{lr}, 0.0));
+        }
+    }
+    my ($final_loss, undef, undef, $final_M) = $self->forward_loss_and_grads($Sigma);
+    return {
+        initial_loss => $history[0]->{loss},
+        final_loss   => sprintf("%.6f", $final_loss) + 0.0,
+        loss_curve   => \@history,
+        W_optimized  => $self->{W},
+        M_optimized  => $final_M,
+    };
+}
+
+package FullStackSystem;
+use strict;
+use warnings;
+use Math::Complex qw(Re);
+
+sub canonical_datasets {
+    my $W_valid = [
+        [0.025403, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [-0.081915, -1.064896, -0.081915, -0.655321, -1.228726, -0.982981, -0.737236, -0.327660, -0.737236, 0, 0, 0, 0],
+        [-2.528856, -7.080798, -10.621197, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [-0.232622, -3.256711, -1.628356, -0.232622, -1.628356, -0.697867, -5.350312, -0.232622, -2.791467, -2.093600, -4.419823, -5.350312, -0.232622]
+    ];
+    my $X_valid = [
+        [-72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 13, 1, 8, 15, 12, 9, 4, 9, 0, 0, 0, 0],
+        [5, 14, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 14, 7, 1, 7, 3, 23, 1, 12, 9, 19, 23, 1]
+    ];
+    return ($W_valid, $X_valid);
+}
+
+sub corrupted_extraction_sample {
+    my $W_corrupt = [
+        [0.025403, 0, 0],
+        [-0.081915, -1.064896],
+        [-2.528856],
+        [-0.232622, -3.256711, -1.628356, -0.232622, -1.628356, -0.697867, -5.350312, -0.232622, -2.791467, -2.093600, "'-4.866858", -5.350312, -0.232622]
+    ];
+    my $X_corrupt = [
+        [-72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ];
+    return ($W_corrupt, $X_corrupt);
+}
+
+sub execute {
+    my ($class, $cfg) = @_;
+    my ($W_raw, $X_raw) = $cfg->{corrupt_mode}
+        ? $class->corrupted_extraction_sample()
+        : $class->canonical_datasets();
+
+    my $audit = IntegrityValidator->verify_inputs($W_raw, $X_raw, $cfg->{phrase});
+    if (!$audit->{valid}) {
+        return {
+            validation_status => 'UNAVAILABLE_CORRUPTED_INPUTS',
+            config            => $cfg,
+            audit_errors      => $audit->{errors},
+            results           => undef,
+        };
+    }
+
+    my $W = ComplexTinyMatrix->new(CipherCodec->phase_lift($W_raw, $cfg->{omega}));
+    my $X = ComplexTinyMatrix->new(CipherCodec->phase_lift($X_raw, $cfg->{omega}));
+
+    my $Sigma = $X->cov_hermitian();
+    my ($eigvals, $eigvecs) = $Sigma->eigh_hermitian();
+    my @sqrt_vals = map { CORE::sqrt($_) } @$eigvals;
+    my $W_sqrt = $W->mul($eigvecs)->mul(ComplexTinyMatrix->diag(\@sqrt_vals));
+
+    my $tr = Re($Sigma->trace());
+    die "System Error: Zero-trace Hermitian covariance\n" if abs($tr) < 1e-15;
+
+    my $I13         = ComplexTinyMatrix->eye(13);
+    my $Sigma_norm  = $Sigma->scale(1.0 / $tr);
+    my $W_isda_norm = $W->mul($I13->add($Sigma_norm->scale(0.5 * $cfg->{lambda})));
+    my $W_isda_raw  = $W->mul($I13->add($Sigma->scale(0.5 * $cfg->{lambda})));
+
+    my $opt = ISDAOptimizer->new(
+        W      => $W,
+        X      => $X,
+        lambda => $cfg->{lambda},
+        lr     => $cfg->{lr},
+        steps  => $cfg->{steps},
+    );
+    my $opt_res = $opt->train($Sigma_norm);
+
+    return {
+        validation_status => 'VALIDATED_FINITE_OUTCOME',
+        config            => $cfg,
+        audit_errors      => [],
+        cipher_verification => {
+            phrase          => $cfg->{phrase},
+            a1z26_sequences => CipherCodec->a1z26_encode($cfg->{phrase}),
+        },
+        spectral_decomposition => {
+            trace_sigma       => sprintf("%.4f", $tr) + 0.0,
+            top_3_eigenvalues => [ map { sprintf("%.4f", $_) + 0.0 } @{$eigvals}[0..2] ],
+            W_sqrt_active_4x3 => [ map { [ @{$_}[0..2] ] } @{ $W_sqrt->format_dump(4) } ],
+        },
+        isda_extrapolations => {
+            W_isda_norm => $W_isda_norm->format_dump(6),
+            W_isda_raw  => $W_isda_raw->format_dump(4),
+        },
+        isda_optimization => {
+            initial_loss       => $opt_res->{initial_loss},
+            final_loss         => $opt_res->{final_loss},
+            W_optimized        => $opt_res->{W_optimized}->format_dump(6),
+            M_margin_optimized => $opt_res->{M_optimized}->format_dump(4),
+            loss_trajectory    => $opt_res->{loss_curve},
+        },
+    };
+}
+
+package DeliverablePackager;
+use strict;
+use warnings;
+use JSON::PP;
+use MIME::Base64 qw(encode_base64);
+
+sub _md_table {
+    my ($headers, $rows) = @_;
+    my @lines;
+    push @lines, "| " . join(" | ", @$headers) . " |";
+    push @lines, "| " . join(" | ", map { "---:" } @$headers) . " |";
+    for my $r (@$rows) {
+        push @lines, "| " . join(" | ", @$r) . " |";
+    }
+    return join("\n", @lines);
+}
+
+sub build_markdown {
+    my ($class, $payload) = @_;
+    my $cfg      = $payload->{config};
+    my $status   = $payload->{validation_status};
+    my $json_str = JSON::PP->new->utf8->canonical->encode($payload);
+    my $bin_blob = pack("N/a*", $json_str);
+    my $b64      = encode_base64($bin_blob, "");
+
+    if ($status ne 'VALIDATED_FINITE_OUTCOME') {
+        my $err_list = join("\n", map { "* `$_`" } @{$payload->{audit_errors}});
+        return <<"END_ERR_MD";
+# ISDA Computational Audit & Validation Report
+
+## 1. Validation Status: `$status`
+Downstream covariance, eigendecomposition, spectral projection, ISDA extrapolation, margin matrix, upper-bound loss, and 15-step optimization are halted due to input integrity failures:
+
+$err_list
+
+## 2. Recovery CLI Command
+```bash
+perl isda_finite_deliverable.pl --mode markdown --out isda_finite_deliverable.md --lambda $cfg->{lambda} --omega $cfg->{omega} --lr $cfg->{lr} --steps $cfg->{steps}
+```
+
+## 3. Embedded Audit Binary Payload
+MD-BIN-B64: $b64
+END_ERR_MD
+    }
+
+    my $ciph = $payload->{cipher_verification};
+    my $spec = $payload->{spectral_decomposition};
+    my $isda = $payload->{isda_extrapolations};
+    my $opt  = $payload->{isda_optimization};
+
+    my @c_headers = map { "C$_" } (1 .. 13);
+    my @r_labels  = ("R1 (-72\")", "R2 (amaholidi)", "R3 (enu)", "R4 (angagcwaliswa)");
+
+    my @w_norm_rows = map { [ $r_labels[$_], @{ $isda->{W_isda_norm}[$_] } ] } (0 .. 3);
+    my @w_opt_rows  = map { [ $r_labels[$_], @{ $opt->{W_optimized}[$_] } ] } (0 .. 3);
+    my @m_rows      = map { [ $r_labels[$_], @{ $opt->{M_margin_optimized}[$_] } ] } (0 .. 3);
+    my @w_sqrt_rows = map { [ $r_labels[$_], @{ $spec->{W_sqrt_active_4x3}[$_] } ] } (0 .. 3);
+
+    my @a1z26_fmt = map { "[" . join("-", @$_) . "]" } @{ $ciph->{a1z26_sequences} };
+    my $eig_fmt   = join(", ", @{ $spec->{top_3_eigenvalues} });
+
+    return <<"END_MD";
+# ISDA Finite Outcome Complete Deliverable
+
+## 1. Validation & Pipeline Execution Commands
+```bash
+perl isda_finite_deliverable.pl --mode markdown --out isda_finite_deliverable.md --lambda $cfg->{lambda} --omega $cfg->{omega} --lr $cfg->{lr} --steps $cfg->{steps}
+perl isda_finite_deliverable.pl --mode bin --out isda_finite_deliverable.bin
+perl -MMIME::Base64 -MJSON::PP -ne 'if(/^MD-BIN-B64:\\s*(\\S+)/){(\$l,\$d)=unpack("N/a*",decode_base64(\$1));print \$d}' isda_finite_deliverable.md > payload.json
+```
+
+## 2. Cryptographic & Spectral Reconciliation
+* **Validation Gate:** `$status` (`4x13` feature & weight matrices verified intact)
+* **Decoded Phrase:** `$ciph->{phrase}`
+* **A1Z26 Vector Blocks:** `@{[ join(" ", @a1z26_fmt) ]}`
+* **Trace(Sigma):** `$spec->{trace_sigma}`
+* **Top 3 Hermitian Eigenvalues:** `[$eig_fmt]`
+* **ISDA Upper-Bound Loss Trajectory:** `$opt->{initial_loss}` -> `$opt->{final_loss}`
+
+## 3. Active Spectral Eigenbasis Projection (`W_sqrt` 4x3)
+@{[ _md_table(["Row", "Eig_1", "Eig_2", "Eig_3"], \@w_sqrt_rows) ]}
+
+## 4. Trace-Normalized ISDA Extrapolated Weight Matrix (`W_isda_norm` 4x13)
+@{[ _md_table(["Row", @c_headers], \@w_norm_rows) ]}
+
+## 5. Optimized ISDA Weight Matrix (`W_optimized` 4x13)
+@{[ _md_table(["Row", @c_headers], \@w_opt_rows) ]}
+
+## 6. Optimized Semantic Margin Matrix (`M_margin` 4x4)
+@{[ _md_table(["Row", "C1", "C2", "C3", "C4"], \@m_rows) ]}
+
+## 7. Embedded Binary Payload Stream (Big-Endian Length-Prefixed Base64)
+MD-BIN-B64: $b64
+END_MD
+}
+
+package main;
+
+my %cfg = (
+    lambda       => 1.0,
+    omega        => 0.0,
+    lr           => 0.01,
+    steps        => 15,
+    mode         => 'dumper',
+    out          => 'isda_finite_deliverable.md',
+    stdout       => 0,
+    corrupt_mode => 0,
+    phrase       => 'Kwangathi amaholidi enu angagcwaliswa',
+);
+
+GetOptions(
+    'lambda=f'      => \$cfg{lambda},
+    'omega=f'       => \$cfg{omega},
+    'lr=f'          => \$cfg{lr},
+    'steps=i'       => \$cfg{steps},
+    'mode=s'        => \$cfg{mode},
+    'out=s'         => \$cfg{out},
+    'stdout!'       => \$cfg{stdout},
+    'corrupt-mode!' => \$cfg{corrupt_mode},
+    'phrase=s'      => \$cfg{phrase},
+) or die "CLI Error: Invalid arguments\n";
+
+eval {
+    my $payload = FullStackSystem->execute(\%cfg);
+    my $mode    = lc($cfg{mode});
+
+    if ($mode eq 'json') {
+        print JSON::PP->new->utf8->pretty->canonical->encode($payload);
+    } elsif ($mode eq 'markdown' || $mode eq 'md') {
+        my $markdown = DeliverablePackager->build_markdown($payload);
+        if ($cfg{stdout}) {
+            print $markdown;
+        } else {
+            open(my $fh, '>:encoding(UTF-8)', $cfg{out})
+                or die "IO Error: Cannot write to '$cfg{out}': $!\n";
+            print {$fh} $markdown;
+            close($fh) or die "IO Error: Failed closing '$cfg{out}': $!\n";
+            print "DELIVERABLE_WRITTEN: $cfg{out} (" . length($markdown) . " bytes)\n";
+        }
+    } elsif ($mode eq 'bin') {
+        my $json_str = JSON::PP->new->utf8->canonical->encode($payload);
+        my $bin_blob = pack("N/a*", $json_str);
+        if ($cfg{stdout}) {
+            binmode(STDOUT);
+            print $bin_blob;
+        } else {
+            open(my $fh, '>:raw', $cfg{out})
+                or die "IO Error: Cannot write to '$cfg{out}': $!\n";
+            print {$fh} $bin_blob;
+            close($fh) or die "IO Error: Failed closing '$cfg{out}': $!\n";
+            print "BINARY_WRITTEN: $cfg{out} (" . length($bin_blob) . " bytes)\n";
+        }
+    } else {
+        print Dumper($payload);
+    }
+    1;
+} or do {
+    my $err = $@ || "Unknown deliverable pipeline exception";
+    warn "[SYSTEM EXCEPTION] $err";
+    exit 1;
+};
