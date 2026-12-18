@@ -1,0 +1,51 @@
+# ISDA Finite Outcome Complete Deliverable
+
+## 1. Validation & Pipeline Execution Commands
+```bash
+perl isda_finite_deliverable.pl --mode markdown --out isda_finite_deliverable.md --lambda 1 --omega 0 --lr 0.01 --steps 15
+perl isda_finite_deliverable.pl --mode bin --out isda_finite_deliverable.bin
+perl -MMIME::Base64 -MJSON::PP -ne 'if(/^MD-BIN-B64:\s*(\S+)/){($l,$d)=unpack("N/a*",decode_base64($1));print $d}' isda_finite_deliverable.md > payload.json
+```
+
+## 2. Cryptographic & Spectral Reconciliation
+* **Validation Gate:** `VALIDATED_FINITE_OUTCOME` (`4x13` feature & weight matrices verified intact)
+* **Decoded Phrase:** `Kwangathi amaholidi enu angagcwaliswa`
+* **A1Z26 Vector Blocks:** `[11-23-1-14-7-1-20-8-9] [1-13-1-8-15-12-9-4-9] [5-14-21] [1-14-7-1-7-3-23-1-12-9-19-23-1]`
+* **Trace(Sigma):** `1519.8125`
+* **Top 3 Hermitian Eigenvalues:** `[1161.1572, 242.8069, 115.8485]`
+* **ISDA Upper-Bound Loss Trajectory:** `267.639061` -> `147.344168`
+
+## 3. Active Spectral Eigenbasis Projection (`W_sqrt` 4x3)
+| Row | Eig_1 | Eig_2 | Eig_3 |
+| ---: | ---: | ---: | ---: |
+| R1 (-72") | -0.8148 | -0.0793 | 0.0044 |
+| R2 (amaholidi) | 22.0409 | -9.0332 | -14.9791 |
+| R3 (enu) | 167.6436 | 52.2272 | 64.993 |
+| R4 (angagcwaliswa) | 115.2108 | -132.0545 | 14.0762 |
+
+## 4. Trace-Normalized ISDA Extrapolated Weight Matrix (`W_isda_norm` 4x13)
+| Row | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 | C13 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| R1 (-72") | 0.034084 | 0.001595 | 0.001221 | 0.000324 | 0.000793 | 0.000541 | 0.001153 | 0.00018 | 0.000757 | 0.000324 | 0.000685 | 0.000829 | 3.6e-05 |
+| R2 (amaholidi) | -0.306091 | -1.106236 | -0.070664 | -0.678012 | -1.280387 | -1.019686 | -0.801671 | -0.339895 | -0.782106 | -0.016008 | -0.033794 | -0.040909 | -0.001779 |
+| R3 (enu) | -4.347881 | -7.415642 | -11.050719 | -0.00339 | -0.034818 | -0.013415 | -0.125294 | -0.004472 | -0.064207 | -0.04998 | -0.105514 | -0.127727 | -0.005553 |
+| R4 (angagcwaliswa) | -1.311966 | -3.470397 | -1.641878 | -0.246469 | -1.774901 | -0.75393 | -5.880569 | -0.25131 | -3.062914 | -2.305354 | -4.866858 | -5.89146 | -0.25615 |
+
+## 5. Optimized ISDA Weight Matrix (`W_optimized` 4x13)
+| Row | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 | C13 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| R1 (-72") | -1.451135 | -0.982265 | -0.482466 | -0.319745 | -0.709814 | -0.511898 | -0.830475 | -0.170633 | -0.593749 | -0.193685 | -0.40889 | -0.494972 | -0.021521 |
+| R2 (amaholidi) | -0.273644 | -1.167335 | -0.68752 | -0.370572 | -0.785388 | -0.582365 | -0.803456 | -0.194121 | -0.60907 | -0.159043 | -0.335757 | -0.406443 | -0.017671 |
+| R3 (enu) | -0.949086 | -6.531478 | -9.794601 | -0.002344 | -0.003165 | -0.003156 | 0.002612 | -0.001052 | -2.8e-05 | 0.002159 | 0.004559 | 0.005518 | 0.00024 |
+| R4 (angagcwaliswa) | -0.144125 | -2.721328 | -1.366882 | -0.195282 | -1.358715 | -0.583429 | -4.456229 | -0.194476 | -2.325856 | -1.743032 | -3.679735 | -4.454415 | -0.19367 |
+
+## 6. Optimized Semantic Margin Matrix (`M_margin` 4x4)
+| Row | C1 | C2 | C3 | C4 |
+| ---: | ---: | ---: | ---: | ---: |
+| R1 (-72") | 0 | 0.8586 | 5.8549 | 7.1229 |
+| R2 (amaholidi) | 0.8586 | 0 | 8.8159 | 9.0765 |
+| R3 (enu) | 5.8549 | 8.8159 | 0 | 17.311 |
+| R4 (angagcwaliswa) | 7.1229 | 9.0765 | 17.311 | 0 |
+
+## 7. Embedded Binary Payload Stream (Big-Endian Length-Prefixed Base64)
+MD-BIN-B64: AAALQHsiYXVkaXRfZXJyb3JzIjpbXSwiY2lwaGVyX3ZlcmlmaWNhdGlvbiI6eyJhMXoyNl9zZXF1ZW5jZXMiOltbMTEsMjMsMSwxNCw3LDEsMjAsOCw5XSxbMSwxMywxLDgsMTUsMTIsOSw0LDldLFs1LDE0LDIxXSxbMSwxNCw3LDEsNywzLDIzLDEsMTIsOSwxOSwyMywxXV0sInBocmFzZSI6Ikt3YW5nYXRoaSBhbWFob2xpZGkgZW51IGFuZ2FnY3dhbGlzd2EifSwiY29uZmlnIjp7ImNvcnJ1cHRfbW9kZSI6MCwibGFtYmRhIjoxLCJsciI6MC4wMSwibW9kZSI6Im1hcmtkb3duIiwib21lZ2EiOjAsIm91dCI6ImdlbmVyYXRlZC9pc2RhX2Zpbml0ZV9kZWxpdmVyYWJsZS5tZCIsInBocmFzZSI6Ikt3YW5nYXRoaSBhbWFob2xpZGkgZW51IGFuZ2FnY3dhbGlzd2EiLCJzdGRvdXQiOjAsInN0ZXBzIjoxNX0sImlzZGFfZXh0cmFwb2xhdGlvbnMiOnsiV19pc2RhX25vcm0iOltbMC4wMzQwODQsMC4wMDE1OTUsMC4wMDEyMjEsMC4wMDAzMjQsMC4wMDA3OTMsMC4wMDA1NDEsMC4wMDExNTMsMC4wMDAxOCwwLjAwMDc1NywwLjAwMDMyNCwwLjAwMDY4NSwwLjAwMDgyOSwzLjZlLTA1XSxbLTAuMzA2MDkxLC0xLjEwNjIzNiwtMC4wNzA2NjQsLTAuNjc4MDEyLC0xLjI4MDM4NywtMS4wMTk2ODYsLTAuODAxNjcxLC0wLjMzOTg5NSwtMC43ODIxMDYsLTAuMDE2MDA4LC0wLjAzMzc5NCwtMC4wNDA5MDksLTAuMDAxNzc5XSxbLTQuMzQ3ODgxLC03LjQxNTY0MiwtMTEuMDUwNzE5LC0wLjAwMzM5LC0wLjAzNDgxOCwtMC4wMTM0MTUsLTAuMTI1Mjk0LC0wLjAwNDQ3MiwtMC4wNjQyMDcsLTAuMDQ5OTgsLTAuMTA1NTE0LC0wLjEyNzcyNywtMC4wMDU1NTNdLFstMS4zMTE5NjYsLTMuNDcwMzk3LC0xLjY0MTg3OCwtMC4yNDY0NjksLTEuNzc0OTAxLC0wLjc1MzkzLC01Ljg4MDU2OSwtMC4yNTEzMSwtMy4wNjI5MTQsLTIuMzA1MzU0LC00Ljg2Njg1OCwtNS44OTE0NiwtMC4yNTYxNV1dLCJXX2lzZGFfcmF3IjpbWzEzLjIxODMsMi40MjM2LDEuODU1MiwwLjQ5MywxLjIwNTEsMC44MjE2LDEuNzUyOCwwLjI3MzksMS4xNTAzLDAuNDkzLDEuMDQwNywxLjI1OTgsMC4wNTQ4XSxbLTM0MC43ODcyLC02My44OTM4LDE3LjAxNzksLTM1LjE0MTYsLTc5Ljc0NDMsLTU2Ljc2NzIsLTk4LjY2NjcsLTE4LjkyMjQsLTY4LjkzMTUsLTI0LjMyODgsLTUxLjM2MDgsLTYyLjE3MzYsLTIuNzAzMl0sWy0yNzY3LjEwNjEsLTUxNS45ODE1LC02NjMuNDEzOCwtNS4xNTI1LC01Mi45MTYzLC0yMC4zODg5LC0xOTAuNDIyOSwtNi43OTYzLC05Ny41ODIyLC03NS45NjA1LC0xNjAuMzYxMSwtMTk0LjEyMTMsLTguNDQwMV0sWy0xNjQwLjYzMzcsLTMyOC4wMTkyLC0yMi4xNzkxLC0yMS4yNzc3LC0yMjQuMzQ5NiwtODUuOTAzLC04MTEuMjQxLC0yOC42MzQzLC00MTUuMzM5OCwtMzIzLjkxOTIsLTY4My44Mjk1LC04MjcuNzkzNiwtMzUuOTkxXV19LCJpc2RhX29wdGltaXphdGlvbiI6eyJNX21hcmdpbl9vcHRpbWl6ZWQiOltbMCwwLjg1ODYsNS44NTQ5LDcuMTIyOV0sWzAuODU4NiwwLDguODE1OSw5LjA3NjVdLFs1Ljg1NDksOC44MTU5LDAsMTcuMzExXSxbNy4xMjI5LDkuMDc2NSwxNy4zMTEsMF1dLCJXX29wdGltaXplZCI6W1stMS40NTExMzUsLTAuOTgyMjY1LC0wLjQ4MjQ2NiwtMC4zMTk3NDUsLTAuNzA5ODE0LC0wLjUxMTg5OCwtMC44MzA0NzUsLTAuMTcwNjMzLC0wLjU5Mzc0OSwtMC4xOTM2ODUsLTAuNDA4ODksLTAuNDk0OTcyLC0wLjAyMTUyMV0sWy0wLjI3MzY0NCwtMS4xNjczMzUsLTAuNjg3NTIsLTAuMzcwNTcyLC0wLjc4NTM4OCwtMC41ODIzNjUsLTAuODAzNDU2LC0wLjE5NDEyMSwtMC42MDkwNywtMC4xNTkwNDMsLTAuMzM1NzU3LC0wLjQwNjQ0MywtMC4wMTc2NzFdLFstMC45NDkwODYsLTYuNTMxNDc4LC05Ljc5NDYwMSwtMC4wMDIzNDQsLTAuMDAzMTY1LC0wLjAwMzE1NiwwLjAwMjYxMiwtMC4wMDEwNTIsLTIuOGUtMDUsMC4wMDIxNTksMC4wMDQ1NTksMC4wMDU1MTgsMC4wMDAyNF0sWy0wLjE0NDEyNSwtMi43MjEzMjgsLTEuMzY2ODgyLC0wLjE5NTI4MiwtMS4zNTg3MTUsLTAuNTgzNDI5LC00LjQ1NjIyOSwtMC4xOTQ0NzYsLTIuMzI1ODU2LC0xLjc0MzAzMiwtMy42Nzk3MzUsLTQuNDU0NDE1LC0wLjE5MzY3XV0sImZpbmFsX2xvc3MiOjE0Ny4zNDQxNjgsImluaXRpYWxfbG9zcyI6MjY3LjYzOTA2MSwibG9zc190cmFqZWN0b3J5IjpbeyJsb3NzIjoyNjcuNjM5MDYxLCJzdGVwIjoxfSx7Imxvc3MiOjI1Mi4wMzE4MzQsInN0ZXAiOjJ9LHsibG9zcyI6MjM2LjY4MDE0OSwic3RlcCI6M30seyJsb3NzIjoyMjEuNjI2MjM2LCJzdGVwIjo0fSx7Imxvc3MiOjIwNy43MjAyNCwic3RlcCI6NX0seyJsb3NzIjoxOTQuNzAwMDA0LCJzdGVwIjo2fSx7Imxvc3MiOjE4Mi4xNzY4NjMsInN0ZXAiOjd9LHsibG9zcyI6MTc2LjAzOTI5OCwic3RlcCI6OH0seyJsb3NzIjoxNzIuMzU2NjgyLCJzdGVwIjo5fSx7Imxvc3MiOjE2OC42ODk1MDMsInN0ZXAiOjEwfSx7Imxvc3MiOjE2NS4wNTE2NzEsInN0ZXAiOjExfSx7Imxvc3MiOjE2MS40NjE3MzEsInN0ZXAiOjEyfSx7Imxvc3MiOjE1Ny45MTM0NDUsInN0ZXAiOjEzfSx7Imxvc3MiOjE1NC4zODIzMzIsInN0ZXAiOjE0fSx7Imxvc3MiOjE1MC44NTc5Mywic3RlcCI6MTV9XX0sInNwZWN0cmFsX2RlY29tcG9zaXRpb24iOnsiV19zcXJ0X2FjdGl2ZV80eDMiOltbLTAuODE0OCwtMC4wNzkzLDAuMDA0NF0sWzIyLjA0MDksLTkuMDMzMiwtMTQuOTc5MV0sWzE2Ny42NDM2LDUyLjIyNzIsNjQuOTkzXSxbMTE1LjIxMDgsLTEzMi4wNTQ1LDE0LjA3NjJdXSwidG9wXzNfZWlnZW52YWx1ZXMiOlsxMTYxLjE1NzIsMjQyLjgwNjksMTE1Ljg0ODVdLCJ0cmFjZV9zaWdtYSI6MTUxOS44MTI1fSwidmFsaWRhdGlvbl9zdGF0dXMiOiJWQUxJREFURURfRklOSVRFX09VVENPTUUifQ==
